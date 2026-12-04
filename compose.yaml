@@ -1,30 +1,63 @@
-# Local PostgreSQL for development.
-# Values in ${...} come from the .env.
+# Starts a local Postgres for development, and the app too when you ask for it.
+# Values in ${...} come from your .env file (copy it from .env.example).
 services:
   postgres:
-    # Pin the major version so every machine runs the same Postgres.
+    # Uses Postgres 18, pinned so every machine runs the same major version.
     image: postgres:18
+    # Gives the container a fixed name, so it's easy to find in Docker Desktop.
     container_name: best-practice-db
-    # Start again automatically when Docker Desktop starts, unless you stopped it yourself.
+    # Starts it again when Docker Desktop starts, unless you stopped it yourself.
     restart: unless-stopped
+    # Creates this database and user on first start. ":?" stops Compose with an error if a value is missing from .env.
     environment:
-      # The image creates this database and user on first start.
-      # ":?" makes Compose refuse to start if the variable is missing.
       POSTGRES_DB: ${BEST_PRACTICE_MAIN_DB_NAME:?set BEST_PRACTICE_MAIN_DB_NAME in .env}
       POSTGRES_USER: ${BEST_PRACTICE_MAIN_DB_USERNAME:?set BEST_PRACTICE_MAIN_DB_USERNAME in .env}
       POSTGRES_PASSWORD: ${BEST_PRACTICE_MAIN_DB_PASSWORD:?set BEST_PRACTICE_MAIN_DB_PASSWORD in .env}
+    # Opens Postgres on port 6969, reachable only from this machine (host-ip:host-port:container-port).
     ports:
-      # host-ip:host-port:container-port. Only reachable from this machine, on port 6969.
       - "127.0.0.1:6969:5432"
+    # Keeps the data in a named volume, so it survives deleting the container.
     volumes:
-      # Keep the data in a named volume so it survives removing the container.
       - postgres-data:/var/lib/postgresql
+    # Checks that Postgres accepts connections, so the app can wait until it's really ready.
     healthcheck:
-      # "$$" passes a literal "$" so the variable is read inside the container.
+      # "$$" passes a real "$" through, so the variables are read inside the container.
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      # Checks every 5 seconds and marks it unhealthy after 10 failures in a row.
       interval: 5s
       timeout: 5s
       retries: 10
 
+  app:
+    # Starts only with the "app" profile, so plain "docker compose up" still starts just Postgres.
+    # Run it with: .\mvnw.cmd clean package, then docker compose --profile app up -d --build
+    profiles: [app]
+    # Builds the image from the Dockerfile in this folder, the same way CI does.
+    build: .
+    # Gives the container a fixed name, so it's easy to find in Docker Desktop.
+    container_name: best-practice-app
+    # Waits until Postgres passes its healthcheck, not just until its container exists.
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Connects to Postgres by its service name on port 5432, because "localhost" inside a container means the container itself.
+    environment:
+      BEST_PRACTICE_MAIN_DB: jdbc:postgresql://postgres:5432/${BEST_PRACTICE_MAIN_DB_NAME:?set BEST_PRACTICE_MAIN_DB_NAME in .env}
+      BEST_PRACTICE_MAIN_DB_USERNAME: ${BEST_PRACTICE_MAIN_DB_USERNAME:?set BEST_PRACTICE_MAIN_DB_USERNAME in .env}
+      BEST_PRACTICE_MAIN_DB_PASSWORD: ${BEST_PRACTICE_MAIN_DB_PASSWORD:?set BEST_PRACTICE_MAIN_DB_PASSWORD in .env}
+    # Opens the app on port 8080, reachable only from this machine.
+    ports:
+      - "127.0.0.1:8080:8080"
+    # Asks Actuator if the app is ready for traffic, so Docker can show it as healthy.
+    # It runs inside the app container (there "localhost" is the app). curl comes with the base image.
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8080/actuator/health/readiness"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # Ignores failed checks for the first 30 seconds, so the app has time to start.
+      start_period: 30s
+
+# Declares the named volume that holds the Postgres data.
 volumes:
   postgres-data:
