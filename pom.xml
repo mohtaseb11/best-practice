@@ -53,6 +53,13 @@
 			<scope>runtime</scope>
 		</dependency>
 
+		<!-- Spring Boot Actuator: health, metrics and info endpoints (only /actuator/health is exposed over HTTP by default).
+		     Needed so Docker, Kubernetes or a load balancer can ask the app "are you healthy?". -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-actuator</artifactId>
+		</dependency>
+
 		<!-- Test support for the persistence layer (@DataJpaTest) plus JUnit 5, AssertJ and Mockito.
 		     Needed to test repositories and queries in isolation. -->
 		<dependency>
@@ -66,6 +73,22 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-webmvc-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<!-- Spring Boot support for Testcontainers (@ServiceConnection).
+		     Needed so a test container's URL, user and password replace the spring.datasource.* settings automatically. -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-testcontainers</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<!-- Testcontainers PostgreSQL module (version managed by Spring Boot).
+		     Needed so tests start their own throwaway Postgres in Docker, the same way on every machine and in CI. -->
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-postgresql</artifactId>
 			<scope>test</scope>
 		</dependency>
 
