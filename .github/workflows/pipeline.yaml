@@ -1,8 +1,184 @@
+# The pipeline's name, shown in the Actions tab on GitHub.
 name: CI/CD pipeline
 
+# Starts the pipeline automatically, so every change gets tested without you running anything.
 on:
-   push:
-         branches: [main]
+  # Runs on every push (like a merged pull request), so main is always tested and published.
+  push:
+    # Only pushes to main, so work on other branches doesn't start it.
+    branches: [main]
+  # Runs on every pull request, so broken code is caught before it gets merged.
+  pull_request:
+    # Only pull requests into main.
+    branches: [main]
 
+# Limits GITHUB_TOKEN, the temporary credential GitHub creates for each job, so a hacked step can't do more than needed.
+permissions:
+  # Lets the token read the repo's code. Every scope not listed here (issues, packages...) is set to none.
+  contents: read
 
+# Cancels the old run when you push again, so outdated runs don't waste time and minutes.
+concurrency:
+  # Puts runs of the same pipeline and branch in one group, so only those cancel each other.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancels the older run in the group when a new one starts.
+  cancel-in-progress: true
+
+# The jobs in this pipeline. Each job runs on its own fresh machine.
 jobs:
+  # Job 1: builds and tests the code. "build" is its ID, used by "needs" in job 2.
+  build:
+    # The job's name, shown on GitHub.
+    name: Build and test
+    # Runs on GitHub's Ubuntu 26.04 machine, pinned so GitHub can't switch versions and break the build.
+    runs-on: ubuntu-26.04
+    # Stops the job after 15 minutes, so a stuck run doesn't use up your runner minutes.
+    timeout-minutes: 15
+
+    # The steps this job runs, top to bottom. If one fails, the rest are skipped.
+    steps:
+      # Downloads your code onto the machine, so the next steps can build it. "name" is the label shown on GitHub.
+      - name: Check out the code
+        # Uses GitHub's checkout action, pinned to a commit SHA (version in the comment), so its code can't be swapped later.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Installs Java on the machine, so Maven can compile the code.
+      - name: Set up JDK 21
+        # Uses GitHub's setup-java action, pinned to a commit SHA.
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        # Input parameters for this action, like the arguments you pass to a method.
+        with:
+          # Installs the Eclipse Temurin build of Java, the same one the Dockerfile's base image uses.
+          distribution: temurin
+          # Installs Java 21, the same as <java.version> in pom.xml, so CI compiles with the Java the project expects.
+          java-version: '21'
+          # Reuses downloaded Maven dependencies between runs, so builds are faster.
+          cache: maven
+
+      # Compiles the code, runs the tests and builds the jar, so only tested code moves on.
+      # The tests start their own Postgres with Testcontainers, so this job needs no database, .env or secrets.
+      - name: Build and test
+        # Runs Maven up to "verify" (compile, test, package). -B (batch mode) means it never waits for input, as usual in CI.
+        run: ./mvnw -B verify
+
+      # Saves the tested jar for the image job, so the image ships the exact code that passed the tests.
+      - name: Save the jar for the image job
+        # Only on pushes to main, because pull requests don't build an image.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        # Uses GitHub's upload-artifact action, pinned to a commit SHA.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Input parameters for this action, like the arguments you pass to a method.
+        with:
+          # The name the image job uses to download it.
+          name: app-jar
+          # The file to save: the jar Maven built in target/.
+          path: target/*.jar
+          # Fails the step if no jar was built, so the problem shows up here and not in the image job.
+          if-no-files-found: error
+          # Deletes the saved jar after 1 day, since the image job only needs it for a few minutes.
+          retention-days: 1
+
+      # Uploads the test reports when something failed, so you can download them from the run's page and see why.
+      - name: Upload test reports
+        # Only when an earlier step failed.
+        if: failure()
+        # Uses the same pinned upload-artifact action as above.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Input parameters for this action, like the arguments you pass to a method.
+        with:
+          # The name shown on the run's page.
+          name: test-reports
+          # The folder where Maven writes the test results.
+          path: target/surefire-reports/
+
+  # Job 2: packages the jar as a Docker image and pushes it to ghcr.io (continuous delivery, part 1).
+  # Deploying it (part 2) isn't here yet, because it depends on where the app will run.
+  image:
+    # The job's name, shown on GitHub.
+    name: Build and push Docker image
+    # Waits for the build job to pass, so only tested code gets an image.
+    needs: build
+    # Runs only on pushes to main, so pull requests get tested but never publish an image.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Runs on the same Ubuntu 26.04 machine as the build job, so both jobs behave the same.
+    runs-on: ubuntu-26.04
+    # Stops the job after 20 minutes, so a stuck run doesn't use up your runner minutes.
+    timeout-minutes: 20
+    # Replaces the top-level permissions for this job only, because it also pushes images.
+    permissions:
+      # Lets the token read the code, which checkout needs (checkout logs in with this token by default).
+      contents: read
+      # Lets the token push images to ghcr.io (part of GitHub Packages).
+      packages: write
+
+    # The steps this job runs, top to bottom.
+    steps:
+      # Downloads your code, because the image build needs the Dockerfile and .dockerignore.
+      - name: Check out the code
+        # The same pinned checkout action as in the build job.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Puts the build job's jar back into target/, where the Dockerfile looks for it.
+      - name: Get the jar from the build job
+        # Uses GitHub's download-artifact action, pinned to a commit SHA.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # Input parameters for this action, like the arguments you pass to a method.
+        with:
+          # The name the build job saved it under.
+          name: app-jar
+          # Where to put it, so the Dockerfile finds it.
+          path: target/
+
+      # Logs in to ghcr.io, so this job is allowed to push the image there.
+      - name: Log in to GitHub Container Registry
+        # Uses Docker's login action, pinned to a commit SHA.
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        # Input parameters for this action, like the arguments you pass to a method.
+        with:
+          # GitHub's container registry.
+          registry: ghcr.io
+          # Logs in as the GitHub user who started the run.
+          username: ${{ github.actor }}
+          # Uses GITHUB_TOKEN (created for this job, expires when it ends), so there's no password to store.
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Sets up BuildKit (Docker's newer builder), because the build cache below needs it.
+      - name: Set up Docker Buildx
+        # Uses Docker's setup-buildx action, pinned to a commit SHA.
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Makes the image name and tags, so every image is easy to find and to trace back to its code.
+      - name: Image name and tags
+        # Gives this step an ID, so later steps can read its outputs (like a method's return value) as steps.meta.outputs.
+        id: meta
+        # Uses Docker's metadata action, pinned to a commit SHA.
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        # Input parameters for this action, like the arguments you pass to a method.
+        with:
+          # The image name: ghcr.io/<owner>/<repo>.
+          images: ghcr.io/${{ github.repository }}
+          # Two tags: "type=sha" is the commit SHA, so you know exactly which code an image holds.
+          # "latest" is added only for the default branch (main), so it always means the newest build of main.
+          tags: |
+            type=sha
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      # Builds the image from the Dockerfile and pushes it to ghcr.io
+      - name: Build and push the image
+        # Uses Docker's build-push action, pinned to a commit SHA.
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        # Input parameters for this action, like the arguments you pass to a method.
+        with:
+          # Builds from the files on this machine, including the downloaded jar.
+          # Without it, the action uses a fresh copy of the repo from GitHub, which has no jar.
+          context: .
+          # Pushes the image to ghcr.io after building it.
+          push: true
+          # The tags made by the "meta" step above.
+          tags: ${{ steps.meta.outputs.tags }}
+          # Labels from the "meta" step (like the source repo and commit), stored inside the image.
+          labels: ${{ steps.meta.outputs.labels }}
+          # Loads the layers saved by the last run from GitHub's cache, so unchanged layers aren't rebuilt or uploaded again.
+          cache-from: type=gha
+          # Saves the layers to GitHub's cache for the next run. mode=max also saves stage 1 of the Dockerfile.
+          cache-to: type=gha,mode=max
