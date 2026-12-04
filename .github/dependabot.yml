@@ -1,0 +1,48 @@
+# Opens pull requests when something this project uses has a newer version, so it doesn't go out of date.
+# Each pull request runs the CI pipeline, so you see if an update breaks anything before you merge it.
+version: 2
+updates:
+  # Updates the actions in the pipeline (and their pinned commit SHAs), once a week.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Puts all action updates in one pull request instead of one per action.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # Updates the dependencies and plugins in pom.xml (including Spring Boot), once a week.
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+    # Puts minor and patch updates in one pull request. Major updates come one at a time, since they can break things.
+    groups:
+      maven-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Updates the base images in the Dockerfile, once a week.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    # Skips new Java major versions, because moving Java also changes pom.xml and the pipeline, so it's your decision.
+    ignore:
+      - dependency-name: "eclipse-temurin"
+        update-types: ["version-update:semver-major"]
+
+  # Updates the images in compose.yaml, once a week.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    # Skips new Postgres major versions, because those need the data upgraded by hand.
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]

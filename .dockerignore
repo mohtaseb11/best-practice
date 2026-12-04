@@ -1,0 +1,15 @@
+# Lists files Docker must not send into the image build, so secrets and extra files stay out of the image.
+
+# Keeps .env out, so your password never ends up inside the image.
+.env
+
+# Leaves out build output except the jar, the only file the Dockerfile needs.
+target/*
+!target/*.jar
+
+# Leaves out Git and IDE files, since the image doesn't need them.
+.git/
+.idea/
+.vscode/
+*.iml
+HELP.md
